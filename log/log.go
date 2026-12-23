@@ -22,56 +22,75 @@ var logOnce sync.Once
 
 func i() *LogInstance {
 	logOnce.Do(func() {
-		// 日志基础配置
-		encoderConfig := zap.NewProductionEncoderConfig()
-		encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-		encoderConfig.LevelKey = "_l"
-		encoderConfig.TimeKey = "_t"
-		encoderConfig.NameKey = "_n"
-		encoderConfig.CallerKey = "_c"
-		encoderConfig.StacktraceKey = "_s"
-		encoderConfig.FunctionKey = "_f"
-
-		encoder := zapcore.NewConsoleEncoder(encoderConfig)
-		if config.LogCfg().Format == "json" {
-			encoder = zapcore.NewJSONEncoder(encoderConfig)
-		}
-
-		// 日志输出位置
-		writerMap := make(map[string]zapcore.WriteSyncer)
-		for _, output := range config.LogCfg().Output {
-			if output == "console" {
-				writerMap[output] = zapcore.AddSync(os.Stdout)
-			} else {
-				writerMap[output] = zapcore.AddSync(getLogfileWriter(output))
-			}
-		}
-		var writer []zapcore.WriteSyncer
-		for _, w := range writerMap {
-			writer = append(writer, w)
-		}
-		if len(writer) == 0 {
-			writer = append(writer, zapcore.AddSync(os.Stdout))
-		}
-
-		// 其他配置
-		var opt []zap.Option
-		opt = append(opt, zap.WithCaller(true), zap.AddCallerSkip(1), zap.AddStacktrace(zapcore.ErrorLevel))
-
-		core := zapcore.NewCore(
-			encoder,
-			zapcore.NewMultiWriteSyncer(writer...),
-			zap.NewAtomicLevelAt(zap.InfoLevel),
-		)
-
-		logger := zap.New(core, opt...)
-
-		_log = &LogInstance{
-			logger:     logger,
-			callerSkip: 1,
-		}
+		_log = newLogInstance(config.LogCfg().Output, config.LogCfg().Prefix)
 	})
 	return _log
+}
+
+// File returns a separate log instance writing to the configured file output
+// directories, with the supplied filename prefix and the usual daily rotation.
+func File(prefix string) *LogInstance {
+	var outputs []string
+	for _, output := range config.LogCfg().Output {
+		if output != "console" {
+			outputs = append(outputs, output)
+		}
+	}
+	if len(outputs) == 0 {
+		outputs = []string{"logs"}
+	}
+	return newLogInstance(outputs, prefix)
+}
+
+func newLogInstance(outputs []string, prefix string) *LogInstance {
+	// 日志基础配置
+	encoderConfig := zap.NewProductionEncoderConfig()
+	encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
+	encoderConfig.LevelKey = "_l"
+	encoderConfig.TimeKey = "_t"
+	encoderConfig.NameKey = "_n"
+	encoderConfig.CallerKey = "_c"
+	encoderConfig.StacktraceKey = "_s"
+	encoderConfig.FunctionKey = "_f"
+
+	encoder := zapcore.NewConsoleEncoder(encoderConfig)
+	if config.LogCfg().Format == "json" {
+		encoder = zapcore.NewJSONEncoder(encoderConfig)
+	}
+
+	// 日志输出位置
+	writerMap := make(map[string]zapcore.WriteSyncer)
+	for _, output := range outputs {
+		if output == "console" {
+			writerMap[output] = zapcore.AddSync(os.Stdout)
+		} else {
+			writerMap[output] = zapcore.AddSync(getLogfileWriter(output, prefix))
+		}
+	}
+	var writer []zapcore.WriteSyncer
+	for _, w := range writerMap {
+		writer = append(writer, w)
+	}
+	if len(writer) == 0 {
+		writer = append(writer, zapcore.AddSync(os.Stdout))
+	}
+
+	// 其他配置
+	var opt []zap.Option
+	opt = append(opt, zap.WithCaller(true), zap.AddCallerSkip(1), zap.AddStacktrace(zapcore.ErrorLevel))
+
+	core := zapcore.NewCore(
+		encoder,
+		zapcore.NewMultiWriteSyncer(writer...),
+		zap.NewAtomicLevelAt(zap.InfoLevel),
+	)
+
+	logger := zap.New(core, opt...)
+
+	return &LogInstance{
+		logger:     logger,
+		callerSkip: 1,
+	}
 }
 
 func Info(msg string, keysAndValues ...interface{}) {
@@ -245,14 +264,14 @@ func (g *GinLogger) Write(p []byte) (n int, err error) {
 	return
 }
 
-func getLogfileWriter(dirName string) *rotatelogs.RotateLogs {
+func getLogfileWriter(dirName, prefix string) *rotatelogs.RotateLogs {
 	maxAge := 30
 	if config.LogCfg().MaxAge != 0 {
 		maxAge = config.LogCfg().MaxAge
 	}
 
 	fileWriter, err := rotatelogs.New(
-		path.Join(dirName, config.LogCfg().Prefix+"%Y-%m-%d.log"),
+		path.Join(dirName, prefix+"%Y-%m-%d.log"),
 		rotatelogs.WithClock(rotatelogs.Local),
 		rotatelogs.WithMaxAge(time.Duration(maxAge)*24*time.Hour), // 日志留存时间
 		rotatelogs.WithRotationTime(time.Hour*24),
